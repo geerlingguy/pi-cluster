@@ -26,3 +26,5 @@ jobs:
         run: python3 -m pip install --quiet 'ansible>=11,<12' pyyaml
       - name: Run the helm-upgrade-only flag checks (helm and kubectl are stubs)
         run: python3 -m unittest discover -s ansible/tests -v
+      - name: Check Pi-hole NRD migration locally (SQLite only)
+        run: python3 -m unittest discover -s useful_scripts/pihole -v

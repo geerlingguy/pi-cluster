@@ -11,6 +11,138 @@ For a failed or unhealthy pod, first inspect its events, current/previous logs, 
 
 Review that concrete action and its data impact with the operator before changing the live cluster. Namespace deletion, application reset, PVC removal and cold-start cleanup are explicit recovery procedures; a bad pod state alone does not authorize them. For Nextcloud migration failures, follow the [migration recovery boundaries](26-Nextcloud-PostgreSQL-Migration#failure-boundaries-and-recovery) and preserve the current database, writer barrier and private evidence.
 
+
+## Relocate the five HaGeZi NRD subscriptions
+
+Use this procedure only after the URL-only Core PR is reviewed and merged and
+an operator authorizes the live migration. It preserves the five non-overlapping
+bands (`nrd7.txt`, `nrd14-8.txt`, `nrd21-15.txt`, `nrd28-22.txt`, `nrd35-29.txt`),
+Adblock format, enabled states, IDs, comments, creation dates and groups. It adds
+no feeds and changes no DGA selections or resources. Keep Pi-hole's existing
+startup memory allowance (see OCE-857).
+
+The old prefix is `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/`;
+the replacement is `https://raw.githubusercontent.com/hagezi/nrd/main/adblock/`.
+[HaGeZi's README](https://github.com/hagezi/nrd#readme) defines the bands.
+[Pi-hole supports domain-only ABP rules](https://docs.pi-hole.net/database/domain-database/#abp-style-entries).
+Check every replacement with a complete successful download containing `||domain^`
+entries before proceeding; a nonempty error page is not a feed.
+
+### Why an in-place database update
+
+Check `pihole version` before using this procedure. For FTL v6.5, the
+[versioned list API schema](https://github.com/pi-hole/FTL/blob/v6.5/src/api/docs/content/specs/lists.yaml)
+and [implementation](https://github.com/pi-hole/FTL/blob/v6.5/src/api/list.c)
+identify the address by URI and offer no replacement-address field on PUT.
+Deleting and recreating a subscription would lose its ID. Therefore the narrowly
+scoped `useful_scripts/pihole/nrd-urls.sql` updates addresses in a single SQLite
+transaction using Pi-hole's bundled SQLite interface. Reinvestigate the supported
+API before using this with another version. The native `date_modified` trigger
+runs; gravity statistics change during the later refresh.
+
+### Capture and migrate
+
+Run from an operator workstation with the reviewed Core checkout and kubectl.
+Replace all uppercase placeholders. Keep raw output and backups in private,
+gitignored evidence storage (directory 0700, files 0600), never in the public wiki.
+Pause other list editors and scheduled gravity updates for the maintenance window;
+do not overlap a database rebuild with this transaction. Observe existing scheduling
+before choosing the window; do not change the deployment's cron configuration.
+
+```bash
+umask 077
+CORE=/ABSOLUTE/CORE
+EVIDENCE=/ABSOLUTE/PRIVATE/EVIDENCE
+mkdir -p "$EVIDENCE"
+chmod 700 "$EVIDENCE"
+kubectl -n pihole get pods
+POD=SELECTED_READY_POD
+kubectl -n pihole exec "$POD" -c pihole -- pihole version
+kubectl -n pihole exec "$POD" -c pihole -- pihole-FTL sqlite3 -json /etc/pihole/gravity.db \
+  'SELECT * FROM adlist ORDER BY id; SELECT * FROM adlist_by_group ORDER BY adlist_id,group_id;' \
+  > "$EVIDENCE/lists-before.json"
+kubectl -n pihole get pod "$POD" -o json > "$EVIDENCE/pod-before.json"
+```
+
+Review all rows and memberships, not just the five selected rows. Each band must
+exist once at either prefix as a block subscription; any old/new collision,
+including an allow-type row, stops the SQL without changes. A partially completed
+migration can be resumed; rerunning the forward command does not rewrite already
+migrated rows. The same guards apply in reverse. Do not bypass a failed guard.
+
+Before mutation, take a consistent SQLite backup. Choose a unique absolute path
+on the PVC, keep it private and confirm the backup command and integrity check
+succeed. Retain it until DNS and reconciliation checks pass.
+
+```bash
+BACKUP=/etc/pihole/UNIQUE_PRIVATE_BACKUP.db
+kubectl -n pihole exec "$POD" -c pihole -- sh -c 'umask 077; pihole-FTL sqlite3 /etc/pihole/gravity.db ".backup $1"' sh "$BACKUP"
+kubectl -n pihole exec "$POD" -c pihole -- pihole-FTL sqlite3 "$BACKUP" 'PRAGMA integrity_check;'
+kubectl -n pihole exec -i "$POD" -c pihole -- pihole-FTL sqlite3 -bail \
+  -cmd '.parameter set :rollback 0' /etc/pihole/gravity.db \
+  < "$CORE/useful_scripts/pihole/nrd-urls.sql"
+kubectl -n pihole exec "$POD" -c pihole -- pihole-FTL sqlite3 -json /etc/pihole/gravity.db \
+  'SELECT * FROM adlist ORDER BY id; SELECT * FROM adlist_by_group ORDER BY adlist_id,group_id;' \
+  > "$EVIDENCE/lists-after.json"
+```
+
+Compare before/after: exactly the selected addresses and their modification times
+may differ; every ID, enabled state, type, comment, creation date, group membership
+and unrelated row must match. Stop on any unexpected difference. The SQL does
+not insert or delete rows. `-bail` is mandatory: on a guard failure the connection
+closes and rolls back the entire transaction.
+
+### Refresh, verify and reconcile
+
+```bash
+kubectl -n pihole exec "$POD" -c pihole -- pihole -g > "$EVIDENCE/gravity.log" 2>&1
+kubectl -n pihole exec "$POD" -c pihole -- pihole-FTL sqlite3 -json /etc/pihole/gravity.db \
+  "SELECT id,address,enabled,type,status,number,invalid_domains,abp_entries,date_updated FROM adlist ORDER BY id;
+   SELECT adlist_id,count(*) AS usable_entries FROM gravity GROUP BY adlist_id;
+   SELECT * FROM adlist_by_group ORDER BY adlist_id,group_id;" \
+  > "$EVIDENCE/gravity-after.json"
+dig @PIHOLE_DNS_IP example.com A
+dig @PIHOLE_DNS_IP example.com A +tcp
+dig @PIHOLE_DNS_IP KNOWN_INTERNAL_HOST A
+dig @PIHOLE_DNS_IP SELECTED_BLOCKED_DOMAIN A
+kubectl -n pihole get pods -o json > "$EVIDENCE/pods-health-first.json"
+```
+
+Require gravity exit 0 and inspect the log for a successful download and parsed
+entries for **each** of the five enabled feeds; cached entries alone do not prove
+a download succeeded. Match the five preserved IDs to positive per-feed gravity
+counts and updated statistics, with no affected enabled subscription at the old
+prefix. Select the blocking query from a newly downloaded feed, confirm it with
+`pihole query SELECTED_BLOCKED_DOMAIN`, and verify the DNS response matches the
+configured blocking mode for a client in the affected group. Ordinary public and
+internal resolution must still work. Save query output privately.
+
+Hard-refresh the `pihole` ArgoCD application and perform normal reconciliation
+through ArgoCD after merge. Its source is chart 2.35.0 with a remote Core `master`
+values URL (see [deployment ownership](27-Deployment-and-Validation)); the chart
+revision is not a Git commit receipt. Verify the rendered adlists ConfigMap uses
+the five merged URLs and compare it with the reviewed Git values. Require
+Synced/Healthy, then repeat the database/membership and DNS checks above.
+The values seed only a fresh gravity.db, so reconciliation alone cannot migrate
+existing rows. After any rollout, reselect the Ready pod and capture readiness
+and both container restart counts twice, at least five minutes apart; require
+all containers Ready and no increasing restart count. Keep raw receipts private.
+
+If DNS is harmed, stop and reverse the address change with the same reviewed SQL:
+
+```bash
+kubectl -n pihole exec -i "$POD" -c pihole -- pihole-FTL sqlite3 -bail \
+  -cmd '.parameter set :rollback 1' /etc/pihole/gravity.db \
+  < "$CORE/useful_scripts/pihole/nrd-urls.sql"
+```
+
+Coordinate the Git PR revert through the VP and ArgoCD. Reversal restores
+subscription addresses, not downloaded gravity content, and the old URLs may
+still return 404. If the refresh damaged filtering, restore the verified
+pre-change database backup through a separately reviewed recovery action;
+do not overwrite a running FTL database blindly. Recheck DNS, groups and health
+before claiming recovery. Preserve the backup and failed refresh evidence.
+
 ## Cold Start Cycle
 1) Stage 1 — Wipe (destructive):
 - Set in `ansible/config.yml`: `cold_start_stage_1_wipe_cluster: true` and optionally `perform_physical_disk_wipe: true`.

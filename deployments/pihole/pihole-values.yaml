@@ -168,11 +168,11 @@ adlists:
     - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.vivo.txt
     - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.oppo-realme.txt
     - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.xiaomi.txt
-    - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nrd7.txt
-    - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nrd14-8.txt
-    - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nrd21-15.txt
-    - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nrd28-22.txt
-    - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nrd35-29.txt
+    - https://raw.githubusercontent.com/hagezi/nrd/main/adblock/nrd7.txt
+    - https://raw.githubusercontent.com/hagezi/nrd/main/adblock/nrd14-8.txt
+    - https://raw.githubusercontent.com/hagezi/nrd/main/adblock/nrd21-15.txt
+    - https://raw.githubusercontent.com/hagezi/nrd/main/adblock/nrd28-22.txt
+    - https://raw.githubusercontent.com/hagezi/nrd/main/adblock/nrd35-29.txt
     # Also live, but NOT declarable here: an ALLOW-type subscribed list (added
     # 2026-03-08 in the UI). The chart mounts this key as adlists.list, which
     # Pi-hole imports as BLOCK lists, so listing it here would turn it into a
