@@ -18,7 +18,7 @@ class MigrationTests(unittest.TestCase):
                 UNIQUE(address,type));
             CREATE TABLE adlist_by_group(adlist_id INTEGER, group_id INTEGER);
             CREATE TRIGGER modified AFTER UPDATE OF address ON adlist BEGIN
-                UPDATE adlist SET date_modified=999 WHERE id=NEW.id;
+                UPDATE adlist SET date_modified=date_modified+1 WHERE id=NEW.id;
             END;
         ''')
         for i, name in enumerate((*NAMES, 'unrelated.txt')):
@@ -50,7 +50,7 @@ class MigrationTests(unittest.TestCase):
         self.run_sql()
         after = self.rows()
         for old, new in zip(before[:5], after[:5]):
-            self.assertEqual(new, (old[0], NEW + NAMES[old[0]], *old[2:6], 999))
+            self.assertEqual(new, (old[0], NEW + NAMES[old[0]], *old[2:6], old[6] + 1))
         self.assertEqual(after[5], before[5])
         self.assertEqual(self.db.execute('SELECT * FROM adlist_by_group').fetchall(), groups)
         self.run_sql()

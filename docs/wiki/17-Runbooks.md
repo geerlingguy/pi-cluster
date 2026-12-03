@@ -45,7 +45,9 @@ runs; gravity statistics change during the later refresh.
 Run from an operator workstation with the reviewed Core checkout and kubectl.
 Replace all uppercase placeholders. Keep raw output and backups in private,
 gitignored evidence storage (directory 0700, files 0600), never in the public wiki.
-Pause other list editors and scheduled gravity updates for the maintenance window;
+Before mutation, review the offline backup recovery below with the operator,
+including its brief DNS outage and ArgoCD pause. Do not proceed without that
+recovery authorization. Pause other list editors and scheduled gravity updates for the maintenance window;
 do not overlap a database rebuild with this transaction. Observe existing scheduling
 before choosing the window; do not change the deployment's cron configuration.
 
@@ -138,10 +140,77 @@ kubectl -n pihole exec -i "$POD" -c pihole -- pihole-FTL sqlite3 -bail \
 
 Coordinate the Git PR revert through the VP and ArgoCD. Reversal restores
 subscription addresses, not downloaded gravity content, and the old URLs may
-still return 404. If the refresh damaged filtering, restore the verified
-pre-change database backup through a separately reviewed recovery action;
-do not overwrite a running FTL database blindly. Recheck DNS, groups and health
-before claiming recovery. Preserve the backup and failed refresh evidence.
+still return 404. If the refresh damaged filtering, use the reviewed offline recovery below.
+Recheck DNS, groups and health before claiming recovery. Preserve the backup
+and failed refresh evidence.
+
+### Offline backup recovery if gravity harms DNS
+
+This recovery temporarily stops Pi-hole DNS. Authorize this concrete fallback
+before migration, while DNS still works. Record the Deployment name, original
+replica count, PVC claim mounted at `/etc/pihole`, exact running Pi-hole image
+(including digest where available), and ArgoCD automated sync/prune/selfHeal
+settings in private evidence. Prepare the following maintenance Pod manifest
+locally, replacing the image and claim placeholders from that recorded
+Deployment. It bypasses the image entrypoint, so it starts neither FTL nor cron.
+Do not use a different PVC or an unreviewed image.
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pihole-restore
+  namespace: pihole
+spec:
+  restartPolicy: Never
+  containers:
+    - name: restore
+      image: PINNED_PIHOLE_IMAGE
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      volumeMounts:
+        - name: data
+          mountPath: /etc/pihole
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: EXISTING_PIHOLE_CLAIM
+```
+
+Once backup integrity is confirmed, pause ArgoCD automation and scale down the
+recorded Deployment. Wait until **all** its pods have terminated and no gravity
+process or other database writer remains. Then mount that same PVC in the
+maintenance Pod. Stop if ArgoCD or another controller recreates a writer.
+
+```bash
+argocd app set pihole --sync-policy none
+kubectl -n pihole scale deployment/SELECTED_DEPLOYMENT --replicas=0
+kubectl -n pihole wait --for=delete pod/SELECTED_PIHOLE_POD --timeout=180s
+kubectl -n pihole get pods
+kubectl apply -f /ABSOLUTE/PRIVATE/pihole-restore.yaml
+kubectl -n pihole wait --for=condition=Ready pod/pihole-restore --timeout=180s
+kubectl -n pihole exec pihole-restore -c restore -- pihole-FTL sqlite3 "$BACKUP" 'PRAGMA integrity_check;'
+kubectl -n pihole exec pihole-restore -c restore -- pihole-FTL sqlite3 -bail \
+  /etc/pihole/gravity.db ".restore $BACKUP"
+kubectl -n pihole exec pihole-restore -c restore -- pihole-FTL sqlite3 \
+  /etc/pihole/gravity.db 'PRAGMA integrity_check;'
+kubectl -n pihole delete pod/pihole-restore --wait=true
+kubectl -n pihole scale deployment/SELECTED_DEPLOYMENT --replicas=ORIGINAL_REPLICAS
+```
+
+Require `ok` from each integrity check and successful command exits; stop on a
+failure rather than starting FTL against an unverified database. The SQLite
+restore API restores the complete pre-change database, including gravity content
+and metadata, while it is offline; do not copy over an open database or remove
+WAL files manually. On restart, verify public/internal DNS and known pre-change
+blocking, all rows/groups against the backup, and stable readiness/restarts twice
+at least five minutes apart. Do not refresh the discontinued feeds during recovery.
+The VP reverts the Git PR and hard-refreshes ArgoCD, confirms the reverted
+rendered values, and restores the **recorded** automation settings (for the
+existing automated/prune/selfHeal configuration: `argocd app set pihole
+--sync-policy automated --auto-prune --self-heal`). Repeat DNS and row/group
+checks after reconciliation. Only claim recovery once those observations pass.
+
 
 ## Cold Start Cycle
 1) Stage 1 — Wipe (destructive):
