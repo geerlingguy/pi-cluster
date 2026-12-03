@@ -1597,3 +1597,23 @@ nodeplugin keys, and the operator ConfigMap render when `helm` is present).
 `kubectl` that serves canned JSON and logs deletions: all checks pass (one deletion per stale pod, in
 order); **N** fails after the first replacement (the play fails with exactly one deletion); the pre-check
 fails (no deletion); a replacement at the wrong `qosClass` (no second deletion); and unknown values fail.
+
+### Portal static assets fail to mount
+
+If the web server cannot start and the container runtime reports a file mount is
+“not a directory”, inspect the rendered Deployment's `volumeMounts`, its volumes,
+and the referenced ConfigMap keys. A file `subPath` mount beneath a directory
+already supplied by a ConfigMap can collide with that projected filesystem.
+
+The portal projects `index.html`, `memory-panel.js` and `memory-panel.css` from
+one `portal-html` ConfigMap mounted once at `/usr/share/caddy`. There must be no
+nested file mounts beneath that web root. Keep the reader's Python and sensor
+panel assets in its separate ConfigMap at `/opt/node-sensors-reader`; keep the
+Caddy configuration mount outside the web root.
+
+Render the portal with its reader component and inspect the resulting ConfigMap
+keys and Caddy mounts before merging. Run the component and enabled-render
+regression checks as well as the portal JavaScript tests. After the reviewed
+GitOps change lands, verify the application is Synced and Healthy at that commit,
+Caddy is ready, and all portal tabs load their static assets and API data. A
+successful render alone does not prove the container can initialize.
