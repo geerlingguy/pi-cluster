@@ -5,13 +5,21 @@
 # must carry the same values.
 argocd_helm_values:
   server:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]
     service:
       type: ClusterIP
     resources:
       requests:
         memory: 64Mi
       limits:
-        memory: 184Mi  # peak 146.5Mi (Stage B0, OCE-369)
+        memory: 80Mi
   # Behind Traefik's TLS termination. Set here as well as by the patch
   # tasks in argocd_native_deploy.yml, because a helm upgrade rewrites these
   # ConfigMaps and a values-less upgrade put server.insecure back to false
@@ -22,46 +30,117 @@ argocd_helm_values:
     cm:
       url: https://argocd.seadogger-homelab
   controller:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]
     # The application controller had no resources and fell back to the
     # namespace LimitRange default (64Mi) while using ~350Mi, 606Mi peak
     # (2026-10-31), so every node it landed on was under-counted.
     resources:
       requests:
         cpu: 100m
-        memory: 384Mi  # below the 631.5Mi peak; raising it is Stage B
+        memory: 512Mi  # Stage B3: request = P rounded up to 8Mi (P: Pro memory-sizing record)
       limits:
-        memory: 792Mi  # was 1Gi (Stage B0, OCE-369)
+        memory: 640Mi
   # Stage B0 (OCE-369): these components had no resources and took the argocd
   # LimitRange (64Mi request, 1Gi limit). Requests stay at that 64Mi (redis
   # drops to 32Mi); limits are 1.25 x the 15+ day memory.peak. CPU still comes
   # from the LimitRange, so only memory is set.
   repoServer:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]
     resources:
       requests:
-        memory: 64Mi
+        memory: 152Mi
       limits:
-        memory: 408Mi  # peak 321.0Mi
+        memory: 192Mi
+    copyutil:
+      resources:
+        requests:
+          memory: 152Mi
+        limits:
+          memory: 192Mi
   dex:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]
     resources:
       requests:
-        memory: 64Mi
+        memory: 128Mi
       limits:
         memory: 160Mi  # peak 124.2Mi
+    initImage:
+      resources:
+        requests:
+          memory: 128Mi
+        limits:
+          memory: 160Mi
   notifications:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]
     resources:
       requests:
-        memory: 64Mi
+        memory: 40Mi
       limits:
-        memory: 88Mi   # peak 69.7Mi
+        memory: 56Mi
   applicationSet:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]
     resources:
       requests:
         memory: 64Mi
       limits:
         memory: 80Mi   # peak 63.5Mi
   redis:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]
     resources:
       requests:
         memory: 32Mi   # was 64Mi
       limits:
         memory: 40Mi   # peak 15.4Mi
+  # The chart's pre-install/pre-upgrade secret-init hook runs when the
+  # external Redis host is unset, which is the configuration used here.
+  redisSecretInit:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: NotIn
+                  values: [rey.local]

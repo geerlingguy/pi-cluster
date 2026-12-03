@@ -588,15 +588,20 @@ cronjob:
   # After enabling, switch the mode once: occ background:cron
   enabled: true
 
-  ## Cronjob sidecar resource requests and limits
-  ## ref: http://kubernetes.io/docs/user-guide/compute-resources/
-  ##
-  resources:
-    requests:
-      cpu: 20m
-      memory: 64Mi
-    limits:
-      memory: 512Mi
+  sidecar:
+    ## Cronjob sidecar resource requests and limits. The chart reads this key; the
+    ## cronjob.resources key it replaces was never read, so the sidecar ran on the
+    ## Explicit exception to the B3 1.25x rule (OCE-947): the cron process runs under PHP
+    ## memory_limit 512M, the same budget the app container is sized to (512/640), and B3's
+    ## 1.25x limit from the steady-state peak OOM-killed it on 2026-11-28.
+    ## ref: http://kubernetes.io/docs/user-guide/compute-resources/
+    ##
+    resources:
+      requests:
+        cpu: 20m
+        memory: 96Mi
+      limits:
+        memory: 640Mi
 
   # Allow configuration of lifecycle hooks
   # ref: https://kubernetes.io/docs/tasks/configure-pod-container/attach-handler-lifecycle-event/
@@ -657,7 +662,14 @@ persistence:
     accessMode: ReadWriteOnce
     size: 8Gi
 
-resources: {}
+resources:
+  # Stage B3: request = max(P, PHP memory_limit), limit 1.25x (P: Pro memory-sizing record).
+  # The image sets PHP_MEMORY_LIMIT=512M,
+  # a budget Kubernetes cannot see, so the request covers it and the limit is 1.25x.
+  requests:
+    memory: 512Mi
+  limits:
+    memory: 640Mi
   # We usually recommend not to specify default resources and to leave this as a conscious
   # choice for the user. This also increases chances charts run on environments with little
   # resources, such as Minikube. If you do want to specify resources, uncomment the following
@@ -737,7 +749,6 @@ affinity:
               values:
                 - anakin.local
                 - obiwan.local
-                - rey.local
 
 dnsConfig: {}
 # Custom dns config for Nextcloud containers.
@@ -956,4 +967,3 @@ rbac:
 
 ## @param securityContext for nextcloud pod @deprecated Use `nextcloud.podSecurityContext` instead
 securityContext: {}
-

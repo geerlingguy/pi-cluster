@@ -12,10 +12,10 @@ resources:
     # CFS periods (31 min in its first hour), which made every Ceph change
     # roll slowly. It idles near zero; the limit only matters while reconciling.
     cpu: "1"
-    memory: 256Mi
+    memory: 216Mi
   requests:
     cpu: 100m
-    memory: 128Mi
+    memory: 168Mi
 
 discover:
   tolerations:
@@ -23,7 +23,20 @@ discover:
       operator: Exists
       effect: NoSchedule
 
+ceph-csi-operator:
+  controllerManager:
+    manager:
+      resources:
+        requests:
+          memory: 48Mi
+        limits:
+          memory: 64Mi
+
 csi:
+  # Rook passes this selector to the CSI controller-plugin placement path.
+  # Keep storage-facing CSI controllers on the control plane and workers only;
+  # rey is reserved for Paperclip.
+  provisionerNodeAffinity: kubernetes.io/hostname=anakin.local,obiwan.local,yoda
   provisionerTolerations:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
@@ -52,18 +65,27 @@ csi:
           memory: 64Mi   # live request; the repo's 128Mi is not what the Driver CR carries
           cpu: 100m
         limits:
-          memory: 128Mi   # was 1Gi; peak 102.2Mi (B0)
+          memory: 80Mi
     - name : liveness-prometheus
       resource:
         requests:
-          memory: 32Mi   # was 128Mi; measured 5-21Mi
+          memory: 24Mi
           cpu: 25m
         limits:
-          memory: 48Mi   # was 256Mi; peak 37.9Mi (B0)
-  # NOTE: with ROOK_USE_CSI_OPERATOR these *ProvisionerResource values have
-  # no effect: on every start the operator re-renders the Driver CRs, taking
-  # the controller plugin request from the node *PluginResource and leaving
-  # the sidecars unset. See rook_ceph_deploy_part1.yml.
+          memory: 32Mi
+  # NOTE: with ROOK_USE_CSI_OPERATOR (Rook 1.18, pkg/operator/ceph/csi/operator_driver.go) the
+  # operator re-renders the Driver CRs on every start from these keys, and the two
+  # pairs are crossed:
+  #   *ProvisionerResource -> Driver spec.nodePlugin.resources (entries named
+  #                           "*plugin" -> plugin, "driver-registrar" -> registrar,
+  #                           "liveness*" -> liveness; every other name is ignored)
+  #   *PluginResource      -> Driver spec.controllerPlugin.resources
+  # So the node plugin pods are sized by the *ProvisionerResource entries below, the
+  # controller plugin by the *PluginResource entries above, and the csi-provisioner,
+  # csi-resizer, csi-attacher and csi-snapshotter entries have no effect.
+  # Stage B1 sizes the node plugin: requests = P rounded up to 8Mi, limits 1.25 x
+  # request (1.5 x for the two plugin containers, whose mount work scales with the
+  # volume count); see docs/wiki/30-Cluster-Resource-Monitor.md, Stage B1.
   csiRBDProvisionerResource: |
     - name : csi-provisioner
       resource:
@@ -96,17 +118,24 @@ csi:
     - name : csi-rbdplugin
       resource:
         requests:
-          memory: 64Mi   # measured 20-29Mi working set, <=34Mi peak (2026-10-31)
+          memory: 104Mi
           cpu: 100m
         limits:
-          memory: 1Gi
+          memory: 160Mi
     - name : liveness-prometheus
       resource:
         requests:
-          memory: 32Mi   # was 128Mi; measured 5-21Mi
+          memory: 40Mi
           cpu: 25m
         limits:
-          memory: 256Mi
+          memory: 56Mi
+    - name : driver-registrar
+      resource:
+        requests:
+          memory: 32Mi
+          cpu: 25m
+        limits:
+          memory: 40Mi
   csiCephFSPluginResource: |
     - name : driver-registrar
       resource:
@@ -118,17 +147,17 @@ csi:
     - name : csi-cephfsplugin
       resource:
         requests:
-          memory: 64Mi   # live request; the repo's 128Mi is not what the Driver CR carries
+          memory: 40Mi
           cpu: 100m
         limits:
-          memory: 144Mi   # was 1Gi; peak 110.4Mi (B0)
+          memory: 56Mi
     - name : liveness-prometheus
       resource:
         requests:
-          memory: 32Mi   # was 128Mi; measured 5-21Mi
+          memory: 24Mi
           cpu: 25m
         limits:
-          memory: 48Mi   # was 256Mi; peak 37.9Mi (B0)
+          memory: 32Mi
   csiCephFSProvisionerResource: |
     - name : csi-provisioner
       resource:
@@ -161,14 +190,21 @@ csi:
     - name : csi-cephfsplugin
       resource:
         requests:
-          memory: 64Mi   # measured 20-29Mi working set, <=34Mi peak (2026-10-31)
+          memory: 112Mi
           cpu: 100m
         limits:
-          memory: 1Gi
+          memory: 168Mi
     - name : liveness-prometheus
       resource:
         requests:
-          memory: 32Mi   # was 128Mi; measured 5-21Mi
+          memory: 40Mi
           cpu: 25m
         limits:
-          memory: 256Mi
+          memory: 56Mi
+    - name : driver-registrar
+      resource:
+        requests:
+          memory: 32Mi
+          cpu: 25m
+        limits:
+          memory: 40Mi
