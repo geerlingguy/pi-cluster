@@ -33,6 +33,16 @@ serviceDns:
 serviceDHCP:
   enabled: false
 
+# Pi-hole can run on any node except the node reserved for Paperclip.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: NotIn
+              values: [rey.local]
+
 # DNS over HTTPS configuration
 doh:
   enabled: true
@@ -130,10 +140,10 @@ persistentVolumeClaim:
 resources:
   limits:
     cpu: 500m
-    memory: 1Gi
+    memory: 1Gi   # B3 exception: FTL's startup goes well past a 1.25 x limit and OOM-kills it (OCE-857)
   requests:
     cpu: 100m
-    memory: 128Mi   # was 256Mi; measured 100Mi
+    memory: 96Mi   # Stage B3: request = P rounded up to 8Mi (P: Pro memory-sizing record)
 
 adlists:
     - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/ultimate.txt

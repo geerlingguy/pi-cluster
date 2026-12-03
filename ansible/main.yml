@@ -78,10 +78,20 @@
       when: enable_metallb_resources | default(false) | bool
       tags: [enable_metallb_resources]
 
+    - name: Apply the Traefik HelmChartConfig from the checked-out values
+      import_tasks: tasks/traefik_resources.yml
+      when: enable_traefik_resources | default(false) | bool
+      tags: [enable_traefik_resources]
+
     - name: Upgrade ArgoCD to the checked-out values
       import_tasks: tasks/argocd_resources.yml
       when: enable_argocd_resources | default(false) | bool
       tags: [enable_argocd_resources]
+
+    - name: Apply the cert-manager Application from the checked-out repo
+      import_tasks: tasks/cert_manager_resources.yml
+      when: enable_cert_manager_resources | default(false) | bool
+      tags: [enable_cert_manager_resources]
 
 # -------------------------------
 # Namespace Pre-cooking

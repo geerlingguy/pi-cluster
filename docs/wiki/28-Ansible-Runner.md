@@ -63,21 +63,129 @@ The guard fails closed: an unparseable argument string or a guard error also sto
 
 ### What it can run: the helm-upgrade-only apply flags
 
-Three flags change a chart's running values without a cold start. `guard.py` does not refuse them, because they are not on its lists, so the runner may run them. `enable_k3s_*` and `enable_rook_ceph_part1` stay refused.
+Five flags change a chart's, HelmChartConfig's or cert-manager Application's running values without a cold start. `guard.py` does not refuse them, because they are not on its lists, so the runner may run them. `enable_k3s_*` and `enable_rook_ceph_part1` stay refused.
 
 | Flag | Task file | Release (namespace) | Chart pin |
 | --- | --- | --- | --- |
 | `enable_rook_ceph_resources` | `ansible/tasks/rook_ceph_resources.yml` | `rook-ceph`, `rook-ceph-cluster` (`rook-ceph`) | 1.19.2 and 1.18.1, equal to `rook_ceph_deploy_part1.yml` |
 | `enable_metallb_resources` | `ansible/tasks/metallb_resources.yml` | `metallb` (`metallb-system`) | 0.15.2, equal to `metallb_native_deploy.yml` |
 | `enable_argocd_resources` | `ansible/tasks/argocd_resources.yml` | `argocd` (`argocd`) | 8.5.8, equal to `argocd_native_deploy.yml` |
+| `enable_traefik_resources` | `ansible/tasks/traefik_resources.yml` | HelmChartConfig `traefik` (`kube-system`), not a Helm release | none: k3s's helm controller upgrades Traefik |
+| `enable_cert_manager_resources` | `ansible/tasks/cert_manager_resources.yml` | Argo Application `cert-manager` (`cert-manager`) | `cert-manager-application.yml` from this checkout |
 
-All three default to `false` in `main.yml` and `example.config.yml`.
+All five default to `false` in `main.yml` and `example.config.yml`.
+
+`enable_traefik_resources` writes one object, the HelmChartConfig `kube-system/traefik`, from `ansible/vars/traefik_helmchartconfig_values.yml` (the cold-start `traefik_dashboard_deploy.yml` loads the same file). It is not `enable_traefik_dashboard`, which is an untagged task in a play that also runs other applications, so `--tags` cannot narrow it. It downloads nothing and creates no dashboard object.
+
+`enable_cert_manager_resources` applies exactly the checked-out
+`certificates/cert-manager-application.yml` with one Kubernetes apply. The runner
+reads the file with `lookup('file', ...)` and hands the module a parsed
+`definition`: the module runs on yoda, where the runner's checkout does not exist,
+so a `src` path would fail there. `ansible/tests/test_b3_apply_task_paths.py`
+fails any `*_resources.yml` task that passes a controller path (`playbook_dir`,
+`role_path`, `/work/`) to a Kubernetes or Helm module without copying the file to
+the host first. It does
+not read `/root/pki`, patch webhook arguments or touch the webhook Deployment
+directly. The live Application was diffed against the tracked pre-B3 file; the
+diff was empty, so B3 adds only resources and preferred yoda affinity. Its
+`startupapicheck` init container remains on the namespace LimitRange.
 
 **What they may do.** Run `helm upgrade` on a release that already exists, with the values from the checked-out repo (Helm runs on the control-plane host, so each values file is first copied from the runner's checkout to `/tmp` on that host): `deployments/rook-ceph/*.yaml` for Rook, and the shared vars files `ansible/vars/metallb_helm_values.yml` and `ansible/vars/argocd_helm_values.yml` for MetalLB and ArgoCD (the cold-start tasks load the same files, so the two paths cannot drift). Values therefore come from the pinned Core commit the Job checked out, never from the raw `master` URL.
+
+**MetalLB speakers are replaced through a gate.** The speaker DaemonSet uses `OnDelete`, so the `helm upgrade` in `enable_metallb_resources` changes the template and the controller Deployment but replaces no speaker. The play then runs `ansible/tasks/metallb_speaker_replace.yml`, which deletes stale speakers one at a time in node-name order. A replacement is accepted only when it is Ready, at the target revision, has the expected QoS class, and every container has `restartCount: 0`; it then runs a network check before the next deletion: every `LoadBalancer` Service has an ingress IP and exactly one `ServiceL2Status` on a node with a Ready speaker, and the Traefik IP answers HTTP. The wait is 180 seconds. On failure, the play stops and names the pod and cause; it reports the last-seen pod, phase, readiness and restart counts on an exhausted wait, the unexpected QoS class, the container and restart count, delete stderr, or the existing network-check reason. It deletes no further speaker. Every speaker remains `Guaranteed`; there is no Burstable fallback. A native redeploy (`metallb_native_deploy.yml` over running speakers) replaces none of them; only `enable_metallb_resources` replaces them, through the gated loop. Optional variables, set with `-e`: `metallb_speaker_replace` (`stale`, the default, or `all`), `metallb_speaker_expect_qos` (`Guaranteed`, the default, or `Burstable`) and `metallb_values_file` (`metallb_helm_values.yml`, the default, or `metallb_helm_values.previous.yml`); any other value fails before a command runs. `guard.py` evaluates these `-e` variables and refuses none of them, since none is a destructive or derived flag. See [Cluster Resource Monitor](30-Cluster-Resource-Monitor.md#stage-b1-guaranteed-qos-for-the-network-path-and-csi-nodeplugin-limits).
+
+`enable_traefik_resources` accepts `traefik_values_file` with `-e`: `traefik_helmchartconfig_values.yml` is the default, and `traefik_helmchartconfig_values.previous.yml` selects the B0 rollback values. Any other value fails an assert before a write. `guard.py` refuses neither value. If core rollback is required, run the previous file at the landing SHA and pass R5b before reverting core: the Job must succeed, the live HelmChartConfig must equal `.previous.yml`, Traefik must be Ready with B0 resources and `Burstable` QoS, and its LoadBalancer IP must answer HTTP. If that gate fails, stop before the core revert and investigate at the landing SHA.
 
 **What they may not do.** Install (`helm install`, `--install`), wipe anything, or touch or restart k3s. If the release is missing, `helm status` fails and the run stops with `helm release <name> is not installed`. Nothing else in the run changes either: a run is a no-op upgrade when the cluster already matches the repo.
 
 **Rook gates.** Before the upgrade, `ceph health` (through `deploy/rook-ceph-tools`) must print `HEALTH_OK`, or the run fails and nothing is upgraded. After the upgrade, the run polls `ceph status -f json` until every PG is `active+clean`, for up to 30 minutes (180 tries, 10 s apart), and fails loudly if they are not.
+
+The Rook task accepts `rook_values_set=current|previous` (default `current`);
+any other value fails before a write. It copies the selected operator and
+cluster values pair from the checkout. `rook_recovery=true` is valid only with
+`rook_values_set=previous`; it replaces the HEALTH_OK pre-gate with a fixture-
+testable check of `ceph health detail -f json` and `ceph osd stat -f json`.
+Recovery proceeds only when status is not `HEALTH_ERR`, every raised code is
+one of `MDS_CACHE_OVERSIZED`, `MDS_SLOW_REQUEST`, `MDS_SLOW_METADATA_IO`,
+`MDS_TRIM`, `SLOW_OPS`, `MDS_INSUFFICIENT_STANDBY`, `FS_DEGRADED`, `OSD_DOWN`,
+`PG_DEGRADED` or `RECENT_CRASH`, and at most one OSD is down. Refusals name
+the raised codes. Without recovery, the original HEALTH_OK pre-gate remains.
+The task changes none of the steps after that gate.
+
+The B3 value selectors are deliberately narrow. `cert_manager_application_file`
+accepts `cert-manager-application.yml` (default) or
+`cert-manager-application.previous.yml`; `traefik_values_file` accepts its
+current values file (default) or `traefik_helmchartconfig_values.previous.yml`.
+Any other name fails before an apply. `guard.py` refuses none of these selectors
+or the new apply flag.
+
+**Rollback revisions.** Use the 40-character re-plan landing SHA `<LAND>` for
+steps 1 and 2, then the 40-character core revert SHA `<REVERT>` for step 4.
+Rook and cert-manager roll back before the revert. The Rook `.previous` pair
+is byte-identical to `f883ee2`'s B3 current values: it keeps B3 sizing and has
+no ctrlplugin placement rule. The current operator values differ only at
+`csi.provisionerNodeAffinity`; the current cluster values equal `.previous`.
+Cert-manager `.previous` remains the reconciled pre-B3 Application.
+
+1. At `<LAND>`, run Rook with `rook_values_set=previous`:
+
+   ```bash
+   ansible-playbook -i hosts.ini main.yml --tags enable_rook_ceph_resources \
+     -e '{"enable_rook_ceph_resources": true, "rook_values_set": "previous"}'
+   ```
+
+   If Ceph is not HEALTH_OK, add `"rook_recovery": true` to the same `-e`
+   object. The recovery gate allows only its listed HEALTH_WARN codes and at
+   most one OSD down. If it refuses, stop before any Helm upgrade and before
+   reverting; do not override it. Check [R1](30-Cluster-Resource-Monitor.md#b3-rollback-gates)
+   before proceeding.
+
+2. At `<LAND>`, run cert-manager with its pre-B3 Application:
+
+   ```bash
+   ansible-playbook -i hosts.ini main.yml --tags enable_cert_manager_resources \
+     -e '{"enable_cert_manager_resources": true, "cert_manager_application_file": "cert-manager-application.previous.yml"}'
+   ```
+
+   Check [R2](30-Cluster-Resource-Monitor.md#b3-rollback-gates).
+
+3. Revert Core on `master`, producing `<REVERT>`, then hard-refresh Pi-hole
+   and Nextcloud.
+
+4. At `<REVERT>`, run MetalLB and ArgoCD with their default values, one flag
+   per run:
+
+   ```bash
+   ansible-playbook -i hosts.ini main.yml --tags enable_metallb_resources \
+     -e '{"enable_metallb_resources": true}'
+   ansible-playbook -i hosts.ini main.yml --tags enable_argocd_resources \
+     -e '{"enable_argocd_resources": true}'
+   ```
+
+   After the raw-blob check, run each remaining play separately:
+
+   ```bash
+   ansible-playbook -i hosts.ini main.yml --tags nextcloud_postgresql \
+     -e '{"enable_internal_pki":false,"enable_pihole":false,"enable_nextcloud":false,"enable_nextcloud_postgresql":true,"enable_nextcloud_redis":false,"enable_nextcloud_s3_backup":false,"enable_jellyfin":false,"enable_jellyfin_secrets":false,"enable_jellyfin_xmltv_proxy":false,"enable_jellyfin_hdhomerun_hls":false,"enable_traefik_dashboard":false,"enable_home_assistant":false,"enable_mealie":false,"enable_nut_ups":false,"enable_rook_ceph_resources":false,"enable_metallb_resources":false,"enable_traefik_resources":false,"enable_argocd_resources":false,"enable_cert_manager_resources":false,"nextcloud_postgresql_revision":"<PRIOR_DB_PIN>"}'
+   ansible-playbook -i hosts.ini main.yml --tags nextcloud_redis \
+     -e '{"enable_internal_pki":false,"enable_pihole":false,"enable_nextcloud":false,"enable_nextcloud_postgresql":false,"enable_nextcloud_redis":true,"enable_nextcloud_s3_backup":false,"enable_jellyfin":false,"enable_jellyfin_secrets":false,"enable_jellyfin_xmltv_proxy":false,"enable_jellyfin_hdhomerun_hls":false,"enable_traefik_dashboard":false,"enable_home_assistant":false,"enable_mealie":false,"enable_nut_ups":false,"enable_rook_ceph_resources":false,"enable_metallb_resources":false,"enable_traefik_resources":false,"enable_argocd_resources":false,"enable_cert_manager_resources":false,"nextcloud_redis_revision":"<PRIOR_REDIS_PIN>"}'
+   ansible-playbook -i hosts.ini main.yml \
+     -e '{"enable_internal_pki":false,"enable_pihole":false,"enable_nextcloud":false,"enable_nextcloud_postgresql":false,"enable_nextcloud_redis":false,"enable_nextcloud_s3_backup":true,"enable_jellyfin":false,"enable_jellyfin_secrets":false,"enable_jellyfin_xmltv_proxy":false,"enable_jellyfin_hdhomerun_hls":false,"enable_traefik_dashboard":false,"enable_home_assistant":false,"enable_mealie":false,"enable_nut_ups":false,"enable_rook_ceph_resources":false,"enable_metallb_resources":false,"enable_traefik_resources":false,"enable_argocd_resources":false,"enable_cert_manager_resources":false}'
+   ansible-playbook -i hosts.ini main.yml \
+     -e '{"enable_internal_pki":false,"enable_pihole":false,"enable_nextcloud":false,"enable_nextcloud_postgresql":false,"enable_nextcloud_redis":false,"enable_nextcloud_s3_backup":false,"enable_jellyfin":false,"enable_jellyfin_secrets":false,"enable_jellyfin_xmltv_proxy":true,"enable_jellyfin_hdhomerun_hls":false,"enable_traefik_dashboard":false,"enable_home_assistant":false,"enable_mealie":false,"enable_nut_ups":false,"enable_rook_ceph_resources":false,"enable_metallb_resources":false,"enable_traefik_resources":false,"enable_argocd_resources":false,"enable_cert_manager_resources":false}'
+   ```
+
+   The database and Redis rollback pins are the 40-character values recorded
+   before rollout in the prior-state record (wiki 05, *Rollback* column). Use
+   `<PRIOR_DB_PIN>` and `<PRIOR_REDIS_PIN>` in their respective commands; do not
+   use `<REVERT>` or a configured pin. Run s3-backup and xmltv only after the
+   raw-blob check passes, and only if those plays ran at rollout.
+
+   Check [R3](30-Cluster-Resource-Monitor.md#b3-rollback-gates).
+
+Rook and cert-manager are not rerun at `<REVERT>`. The [Cluster Resource
+Monitor](30-Cluster-Resource-Monitor.md#stage-b3-placement) runbook records
+the R1–R3 checks and stop conditions.
 
 **How to run one.** Follow *Running* below with the arguments `main.yml -i hosts.ini --tags enable_metallb_resources -e '{"enable_metallb_resources": true}'` (one flag, with its tag, per run). Afterwards run the Helm diff for that release; it should be empty and no pod should restart. The flag changes only what the repo's values say, so a non-empty diff means the cluster had drifted from the repo.
 
