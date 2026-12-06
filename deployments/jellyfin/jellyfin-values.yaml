@@ -3,71 +3,38 @@ fullnameOverride: jellyfin
 controllers:
   main:
     replicas: 1
+    strategy: Recreate
     pod:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
-      # Keep off yoda. The control plane runs etcd, and Jellyfin's ~1 GiB
-      # (up to 4 GiB while transcoding) was a large part of the memory
-      # pressure behind k3s losing leader election and restarting.
-      # Stage B3: only anakin or obiwan (Paperclip takes rey), anakin preferred.
-      # anakin has /dev/dri and nothing else on Jellyfin's host ports. The values
-      # are the node names, as the other core apps use (anakin.local, not anakin).
+      # Pinned to obiwan.local so Jellyfin reads the host systemd rclone mount
+      # (/mnt/gdrive-homemedia) and local-path config volume deterministically,
+      # and stays off yoda.local (control plane).
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
-                  - key: node-role.kubernetes.io/control-plane
-                    operator: DoesNotExist
                   - key: kubernetes.io/hostname
                     operator: In
-                    values: [anakin.local, obiwan.local]
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              preference:
-                matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values: [anakin.local]
+                    values:
+                      - obiwan.local
       annotations:
-        # media = the read-only mount of Nextcloud's data (3.3 TiB) - Nextcloud
-        # owns it and backs it up itself; including it here would duplicate the
-        # entire library. cache = regenerable transcode scratch.
+        # media = read-only Google Drive rclone mount (~3.5 TiB); never back up
+        # Google Drive back to GCS. cache = regenerable transcode scratch.
         backup.velero.io/backup-volumes-excludes: media,cache
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
-        # fsGroup MUST match the nextcloud-s3-backup CronJob, which uses 33.
-        # This was 1000, so the two recursively chowned the shared 3.3 TiB
-        # Nextcloud volume against each other - Jellyfin to 1000 on every
-        # restart, the CronJob back to 33 every night at 02:00. Neither could
-        # ever skip the walk, because the root never matched what it wanted.
-        #
-        # 33 is the correct value: Nextcloud owns this data as 33:33 and the
-        # setgid bit propagates gid 33 to new files. Jellyfin still runs as uid
-        # 1000 and reaches the data through supplementalGroups below.
-        fsGroup: 33
-        # Without this, kubelet recursively chowns every fsGroup-eligible volume
-        # on each start - including the media mount, which is Nextcloud's 3.3 TiB
-        # library. That walk was taking minutes per restart and doing sustained
-        # metadata writes against Nextcloud's data.
-        #
-        # OnRootMismatch checks the volume root and skips the walk when it already
-        # matches. It does today: Nextcloud's data tree is uid 33 / gid 1000 mode
-        # 2770, already chgrp'd to 1000 by earlier runs of this very policy, and
-        # the setgid bit means new files keep inheriting gid 1000. So Jellyfin
-        # retains group access and nothing needs re-chowning.
+        fsGroup: 1000
         fsGroupChangePolicy: OnRootMismatch
-        # Group 33 = www-data, Group 44 = video (for V4L2 hardware acceleration)
-        supplementalGroups: [33, 44]
+        # Group 44 = video (for V4L2 device access)
+        supplementalGroups: [44]
     containers:
       app:
         image:
           repository: jellyfin/jellyfin
-          # Stable 12.x (moved off the 12.0-rc3 preview on 2026-10-26).
-          # Pre-upgrade config backup: daily-backup-20261025020046. Jellyfin
-          # migrates its database forward on start, so rolling back means
-          # restoring that config volume, not just reverting this tag.
+          # Stable 12.x; clean database for Google Drive /media library.
           tag: "12.3"
           pullPolicy: IfNotPresent
         env:
@@ -89,43 +56,36 @@ service:
 
 ingress:
   main:
-    enabled: false   # you’re using Traefik IngressRoute separately
+    enabled: false   # Traefik IngressRoute is applied separately
 
 persistence:
   config:
     enabled: true
-    # 5Gi -> 15Gi (2026-08-04). Jellyfin 12's `MoveTrickplayFiles`
-    # migration relocated trickplay scrub-preview tiles INTO the config
-    # volume (/config/data/trickplay). That alone is ~1.6G for 183 items
-    # and grows with the library, which filled the 5Gi volume and put
-    # Jellyfin in CrashLoopBackOff -- it refuses to start with <2GiB free
-    # ("The path `/config/data` has insufficient free space").
-    # NOTE: this is headroom, not a root-cause fix. Trickplay growth is
-    # unbounded as the library grows; see 09-Apps for tuning options.
+    # Clean database & metadata on obiwan.local local NVMe storage.
+    # Trickplay and chapter image extraction MUST stay disabled for Drive-backed
+    # libraries to avoid tripping Google Drive's 1 TiB/day API egress quota.
     size: 15Gi
     accessMode: ReadWriteOnce
-    storageClass: ceph-fs-data-ec
+    storageClass: local-path
     globalMounts:
       - path: /config
 
   cache:
     enabled: true
-    size: 250Gi
-    accessMode: ReadWriteOnce
-    storageClass: ceph-fs-data-ec
+    type: emptyDir
     globalMounts:
       - path: /cache
 
   media:
     enabled: true
-    existingClaim: jellyfin-media-ro
+    type: hostPath
+    hostPath: /mnt/gdrive-homemedia
     globalMounts:
       - path: /media
         readOnly: true
+        mountPropagation: HostToContainer
 
-  # V4L2 Hardware Acceleration - Mount entire /dev for video/media device autodiscovery
-  # Jellyfin probes all /dev/video* and /dev/media* nodes and binds to correct encoders/decoders
-  # Device numbers are dynamic and vary between boots, so mounting all devices is required
+  # V4L2 device access for media hardware autodiscovery
   dev:
     enabled: true
     type: hostPath

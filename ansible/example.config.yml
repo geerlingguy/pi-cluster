@@ -36,6 +36,12 @@ nextcloud_redis_revision: ""  # Reviewed, published 40-character Core commit.
 # Generate with `openssl rand -hex 32` and keep only in private config.yml.
 nextcloud_redis_password: ""
 manual_install_jellyfin: true
+manual_install_jellyfin_rclone_mount: false
+# VFS cache settings for obiwan.local's read-only Google Drive mount:
+# Use /var/cache/rclone-homemedia + 15G for the pilot while Rook-Ceph holds nvme0n1p3,
+# then move to /var/lib/rancher/k3s/storage/rclone-cache + 200G after nvme0n1p3 is reclaimed.
+jellyfin_rclone_cache_dir: "/var/cache/rclone-homemedia"
+jellyfin_rclone_cache_max_size: "15G"
 manual_install_traefik_dashboard: true
 manual_install_nextcloud_s3_backup: true
 manual_install_home_assistant: true
@@ -91,6 +97,13 @@ nut_monitor_password: "CHANGE_ME"
 
 hdhomerun_email: "YOUR_EMAIL@example.com"
 hdhomerun_device_ids: "YOUR_DEVICE_ID_HERE"
+
+# --- Google Drive rclone Personal credentials (Jellyfin read-only mount on obiwan.local) ---
+# Keep real values only in private gitignored config.yml / runtime extra-vars, never in Git.
+gdrive_oauth_client_id: "PASTE_CLIENT_ID.apps.googleusercontent.com"
+gdrive_oauth_client_secret: "PASTE_CLIENT_SECRET"
+gdrive_homemedia_folder_id: "PASTE_HOMEMEDIA_FOLDER_ID"
+gdrive_rclone_token_ro: "PASTE_RCLONE_READONLY_TOKEN_JSON"
 
 
 # ==============================================================================
@@ -194,6 +207,7 @@ enable_nextcloud_redis: "{{ cold_start_stage_3_install_applications | bool and m
 enable_pihole: "{{ cold_start_stage_3_install_applications | bool and manual_install_pihole | bool }}"
 enable_nextcloud: "{{ cold_start_stage_3_install_applications | bool and manual_install_nextcloud | bool }}"
 enable_jellyfin: "{{ cold_start_stage_3_install_applications | bool and manual_install_jellyfin | bool }}"
+enable_jellyfin_rclone_mount: "{{ cold_start_stage_3_install_applications | bool and manual_install_jellyfin_rclone_mount | bool }}"
 enable_jellyfin_secrets: "{{ cold_start_stage_3_install_applications | bool and manual_install_jellyfin | bool }}"
 enable_jellyfin_xmltv_proxy: "{{ cold_start_stage_3_install_applications | bool and manual_install_jellyfin | bool }}"
 enable_traefik_dashboard: "{{ cold_start_stage_3_install_applications | bool and manual_install_traefik_dashboard | bool }}"

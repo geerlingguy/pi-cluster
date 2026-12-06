@@ -1,0 +1,31 @@
+---
+# Offline checks for Jellyfin Google Drive mount, rendered Helm contract, and
+# Ansible playbook syntax: no cluster credentials needed.
+name: Jellyfin checks
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.19.0
+      - name: Install Python YAML and Ansible
+        run: python3 -m pip install --quiet pyyaml 'ansible>=11,<12'
+      - name: Run Jellyfin Google Drive contract and Helm render tests
+        run: python3 deployments/jellyfin/tests/test_jellyfin_gdrive_contract.py -v
+      - name: Syntax-check Core Ansible playbook
+        run: ansible-playbook -i 'yoda.local,obiwan.local,' ansible/main.yml --syntax-check
