@@ -4,9 +4,6 @@
     jellyfin_namespace: jellyfin
     argocd_namespace: argocd
 
-    pv_name:  jellyfin-nextcloud-media-ro
-    pvc_name: jellyfin-media-ro
-
     helm_repo_url: "https://bjw-s-labs.github.io/helm-charts"
     helm_chart: "app-template"
     helm_version: "4.3.0"
@@ -14,7 +11,7 @@
 
     ingress_url: "https://raw.githubusercontent.com/seadogger-tech/seadogger-homelab/master/ingress/traefik-jellyfin-ingress.yml"
   block:
-    - name: Ensure jellyfin namespace exists (you deleted it earlier)
+    - name: Ensure jellyfin namespace exists
       kubernetes.core.k8s:
         state: present
         kubeconfig: "{{ kubeconfig_path }}"
@@ -23,44 +20,6 @@
           kind: Namespace
           metadata:
             name: "{{ jellyfin_namespace }}"
-
-    - name: Read current static PV
-      kubernetes.core.k8s_info:
-        kubeconfig: "{{ kubeconfig_path }}"
-        api_version: v1
-        kind: PersistentVolume
-        name: "{{ pv_name }}"
-      register: pv_info
-
-    - name: Clear claimRef if PV is Released (enables new binding)
-      ansible.builtin.command:
-        cmd: >
-          kubectl patch pv {{ pv_name }} --type=json
-          -p='[{"op":"remove","path":"/spec/claimRef"}]'
-      environment:
-        KUBECONFIG: "{{ kubeconfig_path }}"
-      when:
-        - pv_info.resources | length > 0
-        - pv_info.resources[0].status.phase == "Released"
-        - pv_info.resources[0].spec.claimRef is defined
-      changed_when: true
-      failed_when: false
-
-    - name: Apply RO PVC (binds to {{ pv_name }})
-      kubernetes.core.k8s:
-        state: present
-        kubeconfig: "{{ kubeconfig_path }}"
-        definition:
-          apiVersion: v1
-          kind: PersistentVolumeClaim
-          metadata:
-            name: "{{ pvc_name }}"
-            namespace: "{{ jellyfin_namespace }}"
-          spec:
-            accessModes: ["ReadOnlyMany"]
-            resources: { requests: { storage: 1Gi } }
-            storageClassName: ""
-            volumeName: "{{ pv_name }}"
 
     - name: Create/Update ArgoCD Application (bjw-s/app-template)
       kubernetes.core.k8s:

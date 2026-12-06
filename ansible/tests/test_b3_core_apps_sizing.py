@@ -5,8 +5,8 @@ Asserts, per row of the B3 spec 3.2 table:
   - limit <= ceil8(1.25 x request), except the listed exceptions (Jellyfin 1.5x, Pi-hole 1Gi, containers under 64Mi);
   - request >= the app's own memory budget where it has one (PHP memory_limit, Redis maxmemory,
     Postgres args);
-and that the Nextcloud cron sidecar is sized through the chart's real key and Jellyfin is held to
-anakin or obiwan. The helm render checks need `helm` and network access to the chart repos, and
+and that the Nextcloud cron sidecar is sized through the chart's real key and Jellyfin is pinned
+to obiwan.local (for its host Google Drive rclone mount). The helm render checks need `helm` and network access to the chart repos, and
 skip without them. Run from the core checkout:  python3 -m unittest discover -s ansible/tests -v
 """
 import ast
@@ -191,20 +191,15 @@ class TestRows(unittest.TestCase):
         self.assertNotIn("resources", cronjob)
         self.assertIn("resources", cronjob["sidecar"])
 
-    def test_jellyfin_is_held_to_anakin_or_obiwan_preferring_anakin(self):
+    def test_jellyfin_is_pinned_to_obiwan(self):
         affinity = docs("jellyfin/jellyfin-values.yaml")[0]["controllers"]["main"]["pod"]["affinity"]["nodeAffinity"]
         required = affinity["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
         self.assertEqual(len(required), 1)
         exprs = required[0]["matchExpressions"]
         host = next(e for e in exprs if e["key"] == "kubernetes.io/hostname")
-        # The node labels are the full node names (anakin.local), as the other core apps use.
-        self.assertEqual((host["operator"], sorted(host["values"])), ("In", ["anakin.local", "obiwan.local"]))
-        self.assertTrue(any(e["key"] == "node-role.kubernetes.io/control-plane" and e["operator"] == "DoesNotExist"
-                            for e in exprs))
-        preferred = affinity["preferredDuringSchedulingIgnoredDuringExecution"]
-        self.assertEqual(len(preferred), 1)
-        self.assertEqual(preferred[0]["preference"]["matchExpressions"],
-                         [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["anakin.local"]}])
+        # Pinned to obiwan.local so Jellyfin reads the host rclone Google Drive mount and local-path /config.
+        self.assertEqual((host["operator"], sorted(host["values"])), ("In", ["obiwan.local"]))
+        self.assertNotIn("preferredDuringSchedulingIgnoredDuringExecution", affinity)
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm not installed")
@@ -226,7 +221,7 @@ class TestRenders(unittest.TestCase):
         cron = containers["nextcloud-cron"]
         self.assertEqual((mi(cron["requests"]["memory"]), mi(cron["limits"]["memory"])), (96, 640))
 
-    def test_jellyfin_renders_required_and_preferred_affinity_and_resources(self):
+    def test_jellyfin_renders_required_affinity_and_resources(self):
         rendered = self.render("app-template", "https://bjw-s-labs.github.io/helm-charts", "4.3.0",
                                D / "jellyfin/jellyfin-values.yaml")
         deployment = next(d for d in rendered if d["kind"] == "Deployment")
@@ -234,9 +229,8 @@ class TestRenders(unittest.TestCase):
         node = spec["affinity"]["nodeAffinity"]
         hosts = [e for t in node["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
                  for e in t["matchExpressions"] if e["key"] == "kubernetes.io/hostname"]
-        self.assertEqual(hosts[0]["values"], ["anakin.local", "obiwan.local"])
-        self.assertEqual(node["preferredDuringSchedulingIgnoredDuringExecution"][0]["preference"]["matchExpressions"][0]["values"],
-                         ["anakin.local"])
+        self.assertEqual(hosts[0]["values"], ["obiwan.local"])
+        self.assertNotIn("preferredDuringSchedulingIgnoredDuringExecution", node)
         res = spec["containers"][0]["resources"]
         self.assertEqual((mi(res["requests"]["memory"]), mi(res["limits"]["memory"])), (968, 1456))
 

@@ -128,6 +128,16 @@
       import_tasks: tasks/internal_pki_deploy.yml
       when: enable_internal_pki | default(true)
 
+- hosts: obiwan.local
+  gather_facts: false
+  become: true
+  vars_files:
+    - config.yml
+  tasks:
+    - name: Configure read-only Google Drive rclone mount for Jellyfin
+      import_tasks: tasks/jellyfin_rclone_mount.yml
+      when: enable_jellyfin_rclone_mount | default(false) | bool
+
 - hosts: control_plane
   become: true
   vars_files:
@@ -171,10 +181,6 @@
     - name: Deploy JellyFin XMLTV Proxy
       import_tasks: tasks/jellyfin_xmltv_proxy_deploy.yml
       when: enable_jellyfin_xmltv_proxy | default(true)
-
-    - name: Deploy JellyFin HDHomeRun HLS restream
-      import_tasks: tasks/jellyfin_hdhomerun_hls_deploy.yml
-      when: enable_jellyfin_hdhomerun_hls | default(true)
 
     - name: Deploy Traefik Dashboard
       import_tasks: tasks/traefik_dashboard_deploy.yml

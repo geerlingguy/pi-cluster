@@ -1,0 +1,133 @@
+---
+# Host systemd rclone mount exposing Google Drive My Drive/HomeMedia/ read-only
+# on obiwan.local for the Jellyfin pod (bind-mounted at /media with HostToContainer
+# propagation). Uses a least-privilege Personal credential (scope = drive.readonly)
+# pinned strictly to root_folder_id so Jellyfin cannot write or browse outside HomeMedia.
+- name: Configure read-only Google Drive rclone mount for Jellyfin
+  vars:
+    rclone_mount_point: /mnt/gdrive-homemedia
+    rclone_config_dir: /etc/rclone
+    rclone_config_path: /etc/rclone/homemedia-ro.conf
+    rclone_cache_dir: "{{ jellyfin_rclone_cache_dir | default('/var/cache/rclone-homemedia') }}"
+    rclone_cache_max_size: "{{ jellyfin_rclone_cache_max_size | default('15G') }}"
+  block:
+    - name: Validate required Google Drive rclone variables are present
+      ansible.builtin.assert:
+        that:
+          - gdrive_oauth_client_id | default('') | length > 0
+          - gdrive_oauth_client_secret | default('') | length > 0
+          - gdrive_homemedia_folder_id | default('') | length > 0
+          - gdrive_rclone_token_ro | default('') | length > 0
+        fail_msg: >-
+          Set gdrive_oauth_client_id, gdrive_oauth_client_secret,
+          gdrive_homemedia_folder_id, and gdrive_rclone_token_ro before running
+          jellyfin_rclone_mount.yml.
+      no_log: true
+
+    - name: Install rclone and fuse3 packages
+      ansible.builtin.apt:
+        name:
+          - rclone
+          - fuse3
+        state: present
+        update_cache: true
+
+    - name: Enable user_allow_other in /etc/fuse.conf
+      ansible.builtin.lineinfile:
+        path: /etc/fuse.conf
+        regexp: '^#?user_allow_other'
+        line: 'user_allow_other'
+        create: true
+        mode: '0644'
+
+    - name: Ensure rclone config directory exists (root-only)
+      ansible.builtin.file:
+        path: "{{ rclone_config_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Ensure mount point and VFS cache directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "1000"
+        group: "1000"
+        mode: '0755'
+      loop:
+        - "{{ rclone_mount_point }}"
+        - "{{ rclone_cache_dir }}"
+
+    - name: Write read-only HomeMedia rclone config (Personal credential)
+      ansible.builtin.copy:
+        dest: "{{ rclone_config_path }}"
+        owner: root
+        group: root
+        mode: '0600'
+        content: |
+          [homemedia-ro]
+          type = drive
+          client_id = {{ gdrive_oauth_client_id }}
+          client_secret = {{ gdrive_oauth_client_secret }}
+          scope = drive.readonly
+          root_folder_id = {{ gdrive_homemedia_folder_id }}
+          token = {{ gdrive_rclone_token_ro }}
+      no_log: true
+      register: rclone_conf_written
+
+    - name: Install rclone-gdrive-homemedia systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/rclone-gdrive-homemedia.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Read-only Google Drive rclone mount for Jellyfin HomeMedia
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=notify
+          ExecStartPre=/bin/mkdir -p {{ rclone_mount_point }} {{ rclone_cache_dir }}
+          ExecStart=/usr/bin/rclone mount homemedia-ro: {{ rclone_mount_point }} \
+            --config {{ rclone_config_path }} \
+            --read-only \
+            --uid 1000 \
+            --gid 1000 \
+            --allow-other \
+            --umask 022 \
+            --vfs-cache-mode full \
+            --cache-dir {{ rclone_cache_dir }} \
+            --vfs-cache-max-size {{ rclone_cache_max_size }} \
+            --vfs-cache-max-age 168h \
+            --vfs-read-chunk-size 32M \
+            --vfs-read-chunk-size-limit off \
+            --dir-cache-time 72h \
+            --poll-interval 1m \
+            --log-level INFO
+          ExecStop=/bin/fusermount3 -uz {{ rclone_mount_point }}
+          Restart=on-failure
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+      register: rclone_unit_written
+
+    - name: Reload systemd and enable/start rclone-gdrive-homemedia.service
+      ansible.builtin.systemd:
+        name: rclone-gdrive-homemedia.service
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if (rclone_conf_written.changed or rclone_unit_written.changed) else 'started' }}"
+
+    - name: Verify /mnt/gdrive-homemedia is an active FUSE mountpoint
+      ansible.builtin.command:
+        cmd: "mountpoint -q {{ rclone_mount_point }}"
+      register: mount_check
+      retries: 6
+      delay: 5
+      until: mount_check.rc == 0
+      changed_when: false
+  tags: [jellyfin, jellyfin_rclone]
